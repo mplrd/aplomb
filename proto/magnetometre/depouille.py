@@ -96,6 +96,42 @@ def segments(normes):
     return blocs
 
 
+def fenetres_calmes(normes, note_calme="rien", duree_ns=1_000_000_000):
+    """Écarts types par fenêtre d'une seconde, dans les segments « rien ».
+
+    Rend la liste des sigmas et le nombre de fenêtres franchement agitées —
+    celles dont l'étendue dépasse dix fois la médiane des étendues. Ce compte
+    n'est pas un détail de calcul : il dit à l'opérateur que son segment de
+    repos n'en était pas un, ce qui est la première chose à corriger au relevé
+    suivant.
+    """
+    fenetres = []
+    courante = []
+    debut = None
+
+    for t, v, note in normes:
+        if note != note_calme:
+            continue
+        if debut is None:
+            debut = t
+        if t - debut >= duree_ns:
+            if len(courante) >= 20:
+                fenetres.append(courante)
+            courante = []
+            debut = t
+        courante.append(v)
+    if len(courante) >= 20:
+        fenetres.append(courante)
+
+    if not fenetres:
+        return [], 0
+
+    etendues = [max(f) - min(f) for f in fenetres]
+    seuil = 10 * statistics.median(etendues)
+    gardees = [f for f, e in zip(fenetres, etendues) if e <= seuil]
+    return [statistics.pstdev(f) for f in gardees], len(fenetres) - len(gardees)
+
+
 def resume(chemin):
     normes, par_capteur = lire(chemin)
     print(f"\n{'=' * 72}\n{Path(chemin).name}\n{'=' * 72}")
@@ -139,21 +175,38 @@ def resume(chemin):
               f"med {statistics.median(valeurs):7.2f} µT  "
               f"min {min(valeurs):7.2f}  max {max(valeurs):7.2f}")
 
-    # Le bruit se mesure là où l'opérateur a déclaré qu'il n'y a rien. C'est la
-    # seule référence honnête : un écart type calculé sur toute la trace inclut
-    # les anomalies qu'on cherche à détecter et gonfle le plancher.
-    calme = par_note.get("rien")
+    # Le bruit se mesure sur les segments « rien », mais **pas** sur leur écart
+    # type global.
+    #
+    # Constaté sur la première trace annotée du projet : l'opérateur laisse la
+    # note « rien » active pendant qu'il repose un objet, déplace le téléphone
+    # ou range sa main. Douze secondes de manipulation étiquetées « rien »
+    # avaient porté l'écart type à 15 µT là où le plancher réel est de 0,15 —
+    # un facteur cent, qui classait un signal à trois cents sigmas « dans le
+    # bruit ». Une étiquette dit l'intention de l'opérateur, pas l'état du
+    # téléphone.
+    #
+    # La parade est de découper en fenêtres d'une seconde et de prendre la
+    # **médiane** des écarts types : une fenêtre agitée est un point haut de
+    # la distribution, la médiane l'ignore. C'est ce que mesure un plancher de
+    # bruit — le calme habituel, pas la moyenne des accidents.
     print(f"\n3. BRUIT ET RAPPORT SIGNAL/BRUIT")
-    if not calme or len(calme) < 30:
-        print("   Pas de segment « rien » exploitable (30 échantillons minimum).")
+    sigmas, agitees = fenetres_calmes(normes)
+    if not sigmas:
+        print("   Pas de segment « rien » exploitable (une seconde continue minimum).")
         print("   Le bruit de fond n'est mesuré par rien — question 5 sans réponse.")
         return
 
-    sigma = statistics.pstdev(calme)
+    sigma = statistics.median(sigmas)
+    calme = par_note["rien"]
     base = statistics.median(calme)
     print(f"   référence « rien »   {base:.2f} µT")
-    print(f"   sigma du bruit       {sigma:.3f} µT")
+    print(f"   sigma du bruit       {sigma:.3f} µT"
+          f"   (médiane sur {len(sigmas)} fenêtres d'1 s)")
     print(f"   seuil à {K_SIGMA:.0f} sigma      {K_SIGMA * sigma:.3f} µT  (M4.5)")
+    if agitees:
+        print(f"   {agitees} de ces fenêtres bougeaient franchement : notées « rien »")
+        print( "   mais le téléphone ou un objet remuait. Écartées du calcul.")
 
     if sigma < 1e-6:
         print("   sigma nul — capteur figé ou trace tronquée. À vérifier.")
