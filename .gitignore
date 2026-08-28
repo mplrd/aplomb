@@ -121,3 +121,9 @@ tool/apercus/img/
 # Et les images de diff que le comparateur dépose quand un aperçu ne
 # correspond plus : ce sont des artefacts d'exécution, pas du contenu.
 tool/apercus/failures/
+
+# Prototype magnetometre : sorties de build Gradle. Le code source et le
+# wrapper sont versionnes, ce qu'ils produisent ne l'est pas.
+proto/**/build/
+proto/**/.gradle/
+proto/**/local.properties

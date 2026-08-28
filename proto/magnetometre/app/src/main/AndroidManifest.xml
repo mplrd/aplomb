@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aucune permission. Les traces sont écrites dans le répertoire propre à
+  l'application (getExternalFilesDir), lisible par `adb pull` sans root et sans
+  rien demander à l'utilisateur.
+
+  Ce n'est pas une coquetterie de prototype : la règle d'or n°4 dit qu'aucune
+  permission n'est demandée avant son usage, et le proto n'a aucun usage qui en
+  réclame une.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Le magnétomètre n'est pas requis au sens du store : le proto doit
+         pouvoir s'installer sur un appareil qui ne l'a pas, précisément pour
+         le constater et le dire. -->
+    <uses-feature
+        android:name="android.hardware.sensor.compass"
+        android:required="false" />
+
+    <application
+        android:label="Aplomb — proto magnéto"
+        android:allowBackup="false"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
