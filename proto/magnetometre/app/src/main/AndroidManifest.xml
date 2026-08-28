@@ -1,14 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Aucune permission. Les traces sont écrites dans le répertoire propre à
-  l'application (getExternalFilesDir), lisible par `adb pull` sans root et sans
-  rien demander à l'utilisateur.
+  Les traces sont écrites dans le répertoire propre à l'application
+  (getExternalFilesDir), lisible par `adb pull` sans root et sans rien demander
+  à l'utilisateur. Aucune permission de stockage, donc.
 
-  Ce n'est pas une coquetterie de prototype : la règle d'or n°4 dit qu'aucune
-  permission n'est demandée avant son usage, et le proto n'a aucun usage qui en
-  réclame une.
+  Une seule permission, et elle ne contredit pas la règle d'or n°4.
+  `HIGH_SAMPLING_RATE_SENSORS` est de niveau **normal** : elle est accordée à
+  l'installation, elle n'ouvre aucun dialogue, et rien n'est jamais « demandé »
+  à l'utilisateur. Sans elle, depuis Android 12, `SENSOR_DELAY_FASTEST` — qui
+  vaut 0 µs — lève une SecurityException et tue l'activité au premier
+  onResume.
+
+  Découvert sur un Redmi 13C sous Android 15, le 2026-08-28. Le build était
+  vert : c'est exactement le genre de défaut qui ne se manifeste qu'au
+  lancement, et la raison pour laquelle `tool/fumee.py` existera.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
     <!-- Le magnétomètre n'est pas requis au sens du store : le proto doit
          pouvoir s'installer sur un appareil qui ne l'a pas, précisément pour
@@ -22,9 +31,15 @@
         android:allowBackup="false"
         android:supportsRtl="true">
 
+        <!--
+          NoActionBar : la barre de titre mangeait le haut de l'écran, et c'est
+          exactement là que vit la mesure. Sur un instrument, le titre ne sert à
+          personne — on sait quelle application on a ouverte.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>

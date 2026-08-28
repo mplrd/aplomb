@@ -11,17 +11,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.text.InputType
+import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
@@ -31,31 +27,22 @@ import java.util.Locale
 import kotlin.math.sqrt
 
 /**
- * Prototype du point de bascule — voir `docs/ROADMAP.md`.
+ * Prototype du point de bascule — voir `docs/ROADMAP.md` et le README voisin.
  *
- * Il répond à cinq questions, et rien d'autre :
+ * **Ce n'est pas du code d'application.** Il sera jeté. Il n'implémente aucun
+ * algorithme de détection : ni baseline (M4.3), ni gel (M4.4), ni seuil
+ * adaptatif (M4.5). Ceux-là vivront en Dart pur, réglés sur les traces que ce
+ * proto produit. Son seul livrable durable est ses traces, au format M7.2.
  *
- *  1. `TYPE_MAGNETIC_FIELD_UNCALIBRATED` est-il exposé, et à quelle cadence
- *     réelle ?
- *  2. Un montant métallique produit-il une anomalie franchement au-dessus du
- *     bruit, au contact ?
- *  3. Une vis de placo seule aussi ? C'est ce qui décide si l'outil fonctionne
- *     sur ossature bois.
- *  4. L'anomalie survit-elle à une plaque de 13 mm, et disparaît à quelle
- *     distance ?
- *  5. Le bruit de fond d'une pièce ordinaire laisse-t-il un rapport
- *     signal/bruit exploitable ?
+ * L'écran tient en quatre éléments et **ne défile pas**. La première version
+ * empilait un champ de saisie, deux zones de diagnostic et six boutons dans un
+ * ScrollView : le champ prenait le focus au lancement, l'écran défilait, et la
+ * mesure passait sous la barre de titre. Sur un instrument, la mesure est le
+ * premier élément et rien ne bouge sous elle.
  *
- * **Ce n'est pas du code d'application.** Il n'affiche rien de joli, il
- * n'implémente aucun algorithme de détection, et il sera jeté. Son seul
- * livrable durable est ses traces, au format de `METROLOGIE.md` M7.2, qui
- * deviennent les premières entrées de `traces/`.
- *
- * Ce qu'il n'implémente délibérément pas : la baseline glissante et son gel
- * (M4.3, M4.4), le seuil adaptatif (M4.5), la recherche de flancs (M4.6). Ces
- * algorithmes vivront en Dart pur, où ils se testent en millisecondes et se
- * rejouent sur les traces que ce proto produit. Les écrire ici reviendrait à
- * les régler à l'œil sur un mur, ce que tout le dispositif existe pour éviter.
+ * Tout le diagnostic est parti dans `Log.i("aplomb", …)`, lisible depuis le
+ * poste de travail par `adb logcat -s aplomb`. Ça permet de suivre un relevé
+ * sans demander à l'opérateur de décrire son écran.
  */
 class MainActivity : Activity(), SensorEventListener {
 
@@ -64,21 +51,30 @@ class MainActivity : Activity(), SensorEventListener {
     private var accel: Sensor? = null
     private var gyro: Sensor? = null
 
-    /** Les capteurs poussent sur leur propre thread : à 3 x 100 Hz, écrire le
+    /** Les capteurs poussent sur leur propre thread : à 3 × 100 Hz, écrire le
      *  CSV depuis le thread d'interface ferait perdre des échantillons. */
     private lateinit var sensorThread: HandlerThread
     private lateinit var sensorHandler: Handler
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    // Dernières valeurs, lues par l'interface, écrites par le thread capteur.
     @Volatile private var norme = 0.0
-    @Volatile private var biaisConstructeur = "—"
-    @Volatile private var reference = Double.NaN
-    @Volatile private var echantillonsMagneto = 0L
+    @Volatile private var amplitude = 0.0
+    @Volatile private var echantillons = 0L
     @Volatile private var cadenceHz = 0.0
     @Volatile private var note = ""
 
-    // Fenêtre glissante d'une seconde pour la cadence réelle (question 1).
+    /**
+     * Amplitude sur les trois dernières secondes — min/max, rien de plus.
+     *
+     * C'est ce qui manquait au premier essai sur le terrain : la norme seule ne
+     * montre pas qu'il se passe quelque chose. Un champ à 616 µT qui varie de
+     * 12 µT quand on approche un objet se lit d'un coup d'œil ici, alors qu'il
+     * faut fixer le grand chiffre pour le voir bouger.
+     *
+     * Ce n'est **pas** une baseline et ça ne détecte rien.
+     */
+    private val fenetre = ArrayDeque<Pair<Long, Double>>()
+
     private var fenetreDebutNs = 0L
     private var fenetreCompte = 0
 
@@ -86,11 +82,9 @@ class MainActivity : Activity(), SensorEventListener {
     private var fichier: File? = null
     private var debutSessionNs = 0L
 
-    private lateinit var champNom: EditText
-    private lateinit var grandChiffre: TextView
-    private lateinit var detail: TextView
-    private lateinit var inventaire: TextView
-    private lateinit var etatNote: TextView
+    private lateinit var vueAmplitude: TextView
+    private lateinit var vueNorme: TextView
+    private lateinit var vueEtat: TextView
     private lateinit var boutonEnregistrer: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,7 +96,7 @@ class MainActivity : Activity(), SensorEventListener {
         gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
         setContentView(construireInterface())
-        inventaire.text = inventaireCapteurs()
+        journaliserInventaire()
 
         sensorThread = HandlerThread("capteurs").apply { start() }
         sensorHandler = Handler(sensorThread.looper)
@@ -111,55 +105,55 @@ class MainActivity : Activity(), SensorEventListener {
     // ---------------------------------------------------------------- capteurs
 
     /**
-     * Réponse à la question 1, affichée au lancement.
+     * Réponse à la question 1 du protocole, envoyée dans logcat plutôt qu'à
+     * l'écran : on la lit une fois, au début, depuis le poste de travail.
      *
-     * `getMinDelay()` est la cadence **maximale annoncée** par le pilote, en
-     * microsecondes. Elle ne dit pas ce que l'appareil accordera réellement :
-     * c'est la cadence mesurée pendant l'enregistrement qui fait foi, et c'est
-     * pour ça qu'elle est affichée à côté.
+     * `getMinDelay()` est la cadence **maximale annoncée** par le pilote. Elle
+     * ne dit pas ce que l'appareil accordera : c'est la cadence mesurée pendant
+     * l'enregistrement qui fait foi.
      */
-    private fun inventaireCapteurs(): String {
-        val lignes = StringBuilder()
-
+    private fun journaliserInventaire() {
         val m = magneto
         if (m == null) {
-            lignes.append("MAGNETIC_FIELD_UNCALIBRATED : ABSENT\n")
-            lignes.append("  → cet appareil ne peut pas servir. Le capteur\n")
-            lignes.append("    calibré n'est pas un repli (M4.1).\n")
+            Log.i(TAG, "MAGNETO_UNCAL : ABSENT — cet appareil ne peut pas servir.")
+            Log.i(TAG, "  Le capteur calibre n'est pas un repli (M4.1).")
         } else {
-            lignes.append("MAGNETIC_FIELD_UNCALIBRATED : présent\n")
-            lignes.append("  ${m.name} / ${m.vendor}\n")
-            lignes.append("  résolution déclarée ${fmt(m.resolution.toDouble(), 4)} µT")
-            lignes.append("   ·  plage ±${fmt(m.maximumRange.toDouble(), 0)} µT\n")
-            lignes.append("  cadence max annoncée ")
-            lignes.append(if (m.minDelay > 0) "${1_000_000 / m.minDelay} Hz\n" else "inconnue\n")
+            Log.i(TAG, "MAGNETO_UNCAL : ${m.name} / ${m.vendor}")
+            Log.i(TAG, "  resolution ${m.resolution} uT · plage +-${m.maximumRange} uT")
+            Log.i(
+                TAG,
+                "  cadence max annoncee " +
+                    if (m.minDelay > 0) "${1_000_000 / m.minDelay} Hz" else "inconnue",
+            )
         }
 
-        lignes.append("\nACCELEROMETER : ${if (accel != null) "présent" else "ABSENT"}")
-        lignes.append("\nGYROSCOPE : ${if (gyro != null) "présent" else "ABSENT"}")
+        Log.i(TAG, "ACCEL : ${accel?.let { "${it.name} / ${it.vendor}" } ?: "ABSENT"}")
 
-        // Le magnétomètre calibré n'est listé que pour montrer qu'il existe et
-        // qu'on ne l'utilise pas. Voir M4.1 : sa correction hard iron adaptative
-        // fait disparaître l'anomalie recherchée en quelques secondes.
+        // Beaucoup d'appareils d'entree de gamme n'ont pas de gyroscope MEMS et
+        // exposent un capteur virtuel, reconstruit depuis l'accelerometre et le
+        // magnetometre. Android ne le signale par aucun drapeau : le nom est le
+        // seul indice. Sans consequence sur la detection magnetique, mais M2.1
+        // et M5 ne tiennent pas sur un tel appareil.
+        val g = gyro
+        Log.i(TAG, "GYRO : ${g?.let { "${it.name} / ${it.vendor}" } ?: "ABSENT"}")
+        if (g != null && g.name.contains("virt", ignoreCase = true)) {
+            Log.i(TAG, "  -> VIRTUEL, pas un gyroscope physique. M2.1 et M5 ne tiennent pas.")
+        }
+
         val calibre = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-        lignes.append("\nMAGNETIC_FIELD (calibré) : ")
-        lignes.append(if (calibre != null) "présent — NON UTILISÉ (M4.1)" else "absent")
-
-        return lignes.toString()
+        Log.i(TAG, "MAGNETO calibre : ${if (calibre != null) "present" else "absent"} — NON UTILISE (M4.1)")
     }
 
     override fun onResume() {
         super.onResume()
-        // SENSOR_DELAY_FASTEST : on veut savoir ce que l'appareil sait faire,
-        // pas ce qu'un compromis d'application lui demande.
-        magneto?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler)
-        }
-        accel?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler)
-        }
-        gyro?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler)
+        // SENSOR_DELAY_FASTEST vaut 0 us, ce qui exige la permission
+        // HIGH_SAMPLING_RATE_SENSORS depuis Android 12 — declaree au manifeste.
+        // On veut savoir ce que l'appareil sait faire, pas ce qu'un compromis
+        // d'application lui demande.
+        for (capteur in listOfNotNull(magneto, accel, gyro)) {
+            sensorManager.registerListener(
+                this, capteur, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler,
+            )
         }
         uiHandler.post(rafraichir)
     }
@@ -168,8 +162,8 @@ class MainActivity : Activity(), SensorEventListener {
         super.onPause()
         sensorManager.unregisterListener(this)
         uiHandler.removeCallbacks(rafraichir)
-        // Mise en arrière-plan pendant un enregistrement : on ferme proprement
-        // plutôt que de laisser un fichier tronqué sans le dire.
+        // Mise en arriere-plan pendant un enregistrement : on ferme proprement
+        // plutot que de laisser un fichier tronque sans le dire.
         if (writer != null) arreter()
     }
 
@@ -194,16 +188,22 @@ class MainActivity : Activity(), SensorEventListener {
 
         if (nom == "magneto_uncal") {
             norme = sqrt((x * x + y * y + z * z).toDouble())
-            echantillonsMagneto++
+            echantillons++
 
-            // Les valeurs 3 à 5 sont l'estimation de biais du constructeur.
-            // Affichées comme preuve qu'on est bien sur le capteur non calibré —
-            // le capteur calibré n'en a que trois. **Jamais soustraites** : c'est
-            // exactement la correction que M4.1 refuse.
-            if (event.values.size >= 6) {
-                biaisConstructeur = "${fmt(event.values[3].toDouble(), 1)} / " +
-                    "${fmt(event.values[4].toDouble(), 1)} / " +
-                    fmt(event.values[5].toDouble(), 1)
+            fenetre.addLast(event.timestamp to norme)
+            while (fenetre.isNotEmpty() &&
+                event.timestamp - fenetre.first().first > 3_000_000_000L
+            ) {
+                fenetre.removeFirst()
+            }
+            if (fenetre.size > 1) {
+                var mini = Double.MAX_VALUE
+                var maxi = -Double.MAX_VALUE
+                for ((_, v) in fenetre) {
+                    if (v < mini) mini = v
+                    if (v > maxi) maxi = v
+                }
+                amplitude = maxi - mini
             }
 
             if (fenetreDebutNs == 0L) fenetreDebutNs = event.timestamp
@@ -216,10 +216,10 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
 
-        // Format M7.2, à la lettre : t_ns,capteur,x,y,z,note
-        // `event.timestamp` est l'horodatage monotone rendu par le capteur. Il
-        // n'est ni recalé sur l'horloge système, ni converti, ni remis à zéro —
-        // c'est ce que M1.5 exige, et ce qui rend la trace rejouable.
+        // Format M7.2, a la lettre : t_ns,capteur,x,y,z,note
+        // `event.timestamp` est l'horodatage monotone rendu par le capteur : ni
+        // recale sur l'horloge systeme, ni converti, ni remis a zero. C'est ce
+        // que M1.5 exige, et ce qui rend la trace rejouable a l'identique.
         writer?.let { w ->
             try {
                 w.append(event.timestamp.toString()).append(',')
@@ -229,7 +229,7 @@ class MainActivity : Activity(), SensorEventListener {
                     .append(fmt(z.toDouble(), 4)).append(',')
                     .append(note).append('\n')
             } catch (e: Exception) {
-                uiHandler.post { toast("Écriture impossible : ${e.message}") }
+                Log.e(TAG, "ecriture impossible : ${e.message}")
             }
         }
     }
@@ -238,15 +238,15 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun demarrer() {
         if (magneto == null) {
-            toast("Pas de magnétomètre non calibré — rien à enregistrer.")
+            Log.i(TAG, "pas de magnetometre non calibre — rien a enregistrer")
             return
         }
         val dossier = File(getExternalFilesDir(null), "traces").apply { mkdirs() }
-        val horodatage = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val nom = champNom.text.toString().trim()
-            .replace(Regex("[^A-Za-z0-9_-]"), "_")
-            .ifEmpty { "sans-nom" }
-        val f = File(dossier, "$horodatage-$nom.csv")
+        // Pas de nom saisi a l'ecran : le champ de texte etait la cause du
+        // defilement qui masquait la mesure. L'horodatage suffit a distinguer
+        // les sessions, et on renomme au moment du `adb pull`, sur le poste ou
+        // c'est plus facile a taper.
+        val f = File(dossier, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".csv")
 
         try {
             val w = BufferedWriter(FileWriter(f), 1 shl 16)
@@ -254,13 +254,13 @@ class MainActivity : Activity(), SensorEventListener {
             fichier = f
             writer = w
             debutSessionNs = System.nanoTime()
-            echantillonsMagneto = 0
+            echantillons = 0
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            boutonEnregistrer.text = "ARRÊTER"
-            boutonEnregistrer.setBackgroundColor(Color.rgb(150, 30, 30))
-            champNom.isEnabled = false
+            boutonEnregistrer.text = "ARRETER"
+            boutonEnregistrer.setBackgroundColor(ROUGE)
+            Log.i(TAG, "DEBUT ${f.name}")
         } catch (e: Exception) {
-            toast("Ouverture impossible : ${e.message}")
+            Log.e(TAG, "ouverture impossible : ${e.message}")
         }
     }
 
@@ -271,176 +271,132 @@ class MainActivity : Activity(), SensorEventListener {
             w.flush()
             w.close()
         } catch (e: Exception) {
-            toast("Fermeture incomplète : ${e.message}")
+            Log.e(TAG, "fermeture incomplete : ${e.message}")
         }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         boutonEnregistrer.text = "ENREGISTRER"
-        boutonEnregistrer.setBackgroundColor(Color.rgb(30, 110, 60))
-        champNom.isEnabled = true
-
-        val f = fichier
-        if (f != null) {
-            val ko = f.length() / 1024
-            toast("${f.name} — $ko Ko")
-        }
+        boutonEnregistrer.setBackgroundColor(VERT)
+        note = ""
+        fichier?.let { Log.i(TAG, "FIN ${it.name} — ${it.length() / 1024} Ko") }
     }
 
     // --------------------------------------------------------------- interface
 
     private val rafraichir = object : Runnable {
+        private var dernierLog = 0L
+
         override fun run() {
-            val ref = reference
-            grandChiffre.text = if (ref.isNaN()) {
-                fmt(norme, 1) + " µT"
-            } else {
-                val d = norme - ref
-                "${fmt(norme, 1)} µT\nΔ ${if (d >= 0) "+" else ""}${fmt(d, 1)}"
-            }
+            vueAmplitude.text = fmt(amplitude, 1)
+            vueAmplitude.setTextColor(if (amplitude >= 2.0) JAUNE else Color.WHITE)
+            vueNorme.text = "µT de variation sur 3 s   ·   champ ${fmt(norme, 1)} µT"
 
             val duree = if (writer != null) (System.nanoTime() - debutSessionNs) / 1_000_000_000 else 0
-            detail.text = buildString {
-                append("cadence réelle  ${fmt(cadenceHz, 1)} Hz\n")
-                append("biais constructeur  $biaisConstructeur µT\n")
-                append("référence  ${if (reference.isNaN()) "non posée" else fmt(reference, 1) + " µT"}\n")
-                if (writer != null) {
-                    append("\nEN COURS  ·  ${duree}s  ·  $echantillonsMagneto éch. magnéto\n")
-                    append(fichier?.name ?: "")
-                } else {
-                    append("\nà l'arrêt")
-                }
+            vueEtat.text = if (writer != null) {
+                "ENREGISTRE  ${duree}s  ·  $echantillons ech.  ·  note « ${note.ifEmpty { "vide" }} »"
+            } else {
+                "a l'arret  ·  ${fmt(cadenceHz, 0)} Hz  ·  note « ${note.ifEmpty { "vide" }} »"
             }
 
-            etatNote.text = "note : " + note.ifEmpty { "(vide)" }
+            // Une ligne par seconde dans logcat : c'est ce qui permet de suivre
+            // un releve depuis le poste de travail, sans demander a l'operateur
+            // de decrire ce qu'il voit.
+            val maintenant = System.nanoTime()
+            if (maintenant - dernierLog > 1_000_000_000L) {
+                dernierLog = maintenant
+                Log.i(
+                    TAG,
+                    "norme=${fmt(norme, 1)} ampl3s=${fmt(amplitude, 1)} " +
+                        "hz=${fmt(cadenceHz, 0)} note=${note.ifEmpty { "-" }} " +
+                        "enreg=${if (writer != null) "oui" else "non"}",
+                )
+            }
+
             uiHandler.postDelayed(this, 100)
         }
     }
 
-    private fun construireInterface(): ScrollView {
+    /**
+     * Quatre éléments, pas de ScrollView, pas de champ de saisie.
+     *
+     * Les poids donnent à la mesure la moitié de la hauteur : c'est le seul
+     * élément qu'on regarde de loin, une main occupée par autre chose.
+     */
+    private fun construireInterface(): LinearLayout {
         val racine = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(24, 24, 24, 24)
         }
 
-        champNom = EditText(this).apply {
-            hint = "nom de la session — ex. cloison-ba13-montant"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            inputType = InputType.TYPE_CLASS_TEXT
-            setSingleLine()
-        }
-        racine.addView(champNom)
-
-        grandChiffre = TextView(this).apply {
-            textSize = 44f
+        vueAmplitude = TextView(this).apply {
+            textSize = 96f
             setTextColor(Color.WHITE)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 24)
         }
-        racine.addView(grandChiffre)
+        racine.addView(vueAmplitude, poids(5f))
 
-        detail = TextView(this).apply {
+        vueNorme = TextView(this).apply {
             textSize = 15f
-            setTextColor(Color.rgb(180, 180, 180))
+            setTextColor(GRIS)
             typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
         }
-        racine.addView(detail)
+        racine.addView(vueNorme, poids(0f))
 
         boutonEnregistrer = Button(this).apply {
             text = "ENREGISTRER"
-            textSize = 22f
+            textSize = 26f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(30, 110, 60))
+            setBackgroundColor(VERT)
             setOnClickListener { if (writer == null) demarrer() else arreter() }
         }
-        racine.addView(boutonEnregistrer, hauteur(160))
+        racine.addView(boutonEnregistrer, poids(2f))
 
-        // La référence est **posée à la main**, sur une zone que l'opérateur
-        // déclare vide. Aucune baseline automatique ici : un zéro qui se pose
-        // tout seul est précisément ce que M3.5 interdit dans l'application, et
-        // sur un proto il ferait douter de chaque mesure.
-        racine.addView(
-            Button(this).apply {
-                text = "POSER LA RÉFÉRENCE ICI"
-                textSize = 16f
-                setOnClickListener {
-                    reference = norme
-                    toast("Référence : ${fmt(norme, 1)} µT")
-                }
-            },
-            hauteur(120),
-        )
-        racine.addView(
-            Button(this).apply {
-                text = "effacer la référence"
-                textSize = 13f
-                setOnClickListener { reference = Double.NaN }
-            },
-            hauteur(90),
-        )
-
-        // Les notes. Sans elles la trace ne prouve rien (M7.2) : elle n'a pas de
-        // vérité terrain. Une note est un **état** — elle s'écrit sur chaque
-        // ligne jusqu'à ce qu'on en change — parce que c'est ce qui permet au
-        // dépouillement de découper la trace en segments comparables.
-        val titreNotes = TextView(this).apply {
-            text = "\nNOTE D'OPÉRATEUR — ce que tu vois, au moment où tu le vois"
-            textSize = 13f
-            setTextColor(Color.rgb(140, 140, 140))
+        // Trois notes, pas six. Sans note d'operateur une trace ne prouve rien
+        // (M7.2) ; avec six boutons, personne n'en appuie aucun.
+        val ligne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (libelle in listOf("RIEN", "VIS", "MONTANT")) {
+            ligne.addView(
+                Button(this).apply {
+                    text = libelle
+                    textSize = 19f
+                    setOnClickListener {
+                        note = libelle.lowercase()
+                        Log.i(TAG, "note -> $note")
+                    }
+                },
+                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f),
+            )
         }
-        racine.addView(titreNotes)
+        racine.addView(ligne, poids(2f))
 
-        etatNote = TextView(this).apply {
-            textSize = 20f
-            setTextColor(Color.rgb(255, 200, 80))
+        vueEtat = TextView(this).apply {
+            textSize = 14f
+            setTextColor(GRIS)
             typeface = Typeface.MONOSPACE
-            setPadding(0, 8, 0, 8)
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 12)
         }
-        racine.addView(etatNote)
+        racine.addView(vueEtat, poids(0f))
 
-        for (rangee in listOf(
-            listOf("rien", "vis"),
-            listOf("montant", "tube"),
-            listOf("boitier", "(vide)"),
-        )) {
-            val ligne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (libelle in rangee) {
-                ligne.addView(
-                    Button(this).apply {
-                        text = libelle
-                        textSize = 17f
-                        setOnClickListener {
-                            note = if (libelle == "(vide)") "" else libelle
-                        }
-                    },
-                    LinearLayout.LayoutParams(0, 130, 1f),
-                )
-            }
-            racine.addView(ligne)
-        }
-
-        inventaire = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.rgb(150, 200, 150))
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 32, 0, 0)
-        }
-        racine.addView(inventaire)
-
-        return ScrollView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            addView(racine, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
+        return racine
     }
 
-    private fun hauteur(px: Int) = LinearLayout.LayoutParams(MATCH_PARENT, px)
-
-    private fun toast(message: String) =
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    private fun poids(p: Float) =
+        LinearLayout.LayoutParams(MATCH_PARENT, 0, p).apply {
+            if (p == 0f) height = LinearLayout.LayoutParams.WRAP_CONTENT
+        }
 
     /** Locale.US imposée : le CSV doit porter des points décimaux, pas les
      *  virgules de la locale française — qui seraient aussi les séparateurs. */
     private fun fmt(v: Double, decimales: Int) =
         String.format(Locale.US, "%.${decimales}f", v)
+
+    private companion object {
+        const val TAG = "aplomb"
+        val VERT = Color.rgb(30, 110, 60)
+        val ROUGE = Color.rgb(150, 30, 30)
+        val JAUNE = Color.rgb(255, 200, 80)
+        val GRIS = Color.rgb(150, 150, 150)
+    }
 }
