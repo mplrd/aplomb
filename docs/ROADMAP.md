@@ -8,7 +8,7 @@ compile ».
 
 | Lot | État |
 |---|---|
-| 0 — Outillage | Documentation écrite ; dépôt et CI à monter |
+| 0 — Outillage | Dépôt, CI, `.claude/` et prototype en place ; banc de rejeu et harnais de rendu à monter |
 | 1 — Fondations | À faire |
 | 2 — Niveau et calibration | À faire |
 | 3 — Coupe d'onglet | À faire |
@@ -41,6 +41,13 @@ Ce que le prototype doit établir, dans cet ordre :
 **Ce prototype n'est pas du code d'application.** Il enregistre des traces au format M7.2 et
 n'affiche rien de joli. Ses traces sont les premières entrées de `traces/`, et elles restent
 utiles longtemps après lui.
+
+Il est écrit et il compile : `proto/magnetometre/`. **L'essai n'a pas encore été mené.** Le mode
+opératoire — installation, ordre des cinq relevés, ce qui invalide un relevé — et les **seuils
+de décision** sont dans `proto/magnetometre/README.md`. Le repère y est le sigma du bruit mesuré
+sur les segments annotés « rien », parce que c'est celui de M4.5 ; l'essentiel tient en une
+ligne : moins de 3 σ pour un montant au contact et la fonction est morte, entre 3 et 10 σ elle
+marcherait au banc et décevrait sur un chantier.
 
 Si la réponse est non, `SPEC.md` et `METROLOGIE.md` perdent leur section 4 et le produit reste
 bon — il perd son argument le plus original, pas sa raison d'être.
