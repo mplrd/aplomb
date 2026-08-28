@@ -127,3 +127,6 @@ tool/apercus/failures/
 proto/**/build/
 proto/**/.gradle/
 proto/**/local.properties
+# L'APK copie a la main pour etre transfere sur un autre telephone. C'est un
+# artefact reconstructible, pas du contenu.
+proto/**/*.apk
