@@ -1,0 +1,215 @@
+name: CI
+
+on:
+  # `feature/lot-*` : un lot trop gros pour une seule PR se découpe en PR
+  # chaînées sur une branche d'intégration, qui ne remonte dans `develop` qu'une
+  # fois entière. Sans cette ligne, aucune de ces PR ne serait vérifiée et tout
+  # le lot arriverait d'un bloc.
+  pull_request:
+    branches: [develop, main, 'feature/lot-*']
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [develop, main]
+
+# Une PR qu'on repousse annule le run précédent : inutile de payer deux fois un
+# runner pour un commit déjà remplacé.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.44.9
+
+jobs:
+  # Le projet Flutter n'est pas encore scaffoldé (lot 1 de docs/ROADMAP.md).
+  # Ce job évite une CI rouge en permanence en attendant, et se neutralise tout
+  # seul dès que pubspec.yaml existe.
+  scaffolded:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      code: ${{ steps.portee.outputs.code }}
+    steps:
+      # `fetch-depth: 2` pour que `HEAD^` existe : c'est ce qui permet à l'étape
+      # `portee` de savoir ce que la modification touche.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: check
+        run: |
+          if [ -f pubspec.yaml ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Projet Flutter pas encore scaffoldé — analyze et test sont sautés."
+          fi
+
+      # Une PR qui ne change que de la prose n'a aucune raison de payer un build
+      # Android : Gradle est le job le plus long de cette CI, et aucun `.md` ne
+      # peut le faire changer d'avis.
+      #
+      # `HEAD^` est le bon point de comparaison dans les deux déclencheurs : sur
+      # une `pull_request`, GitHub construit un commit de fusion dont le premier
+      # parent est la branche visée, donc `HEAD^..HEAD` est exactement le contenu
+      # de la PR ; sur un `push`, c'est le commit précédent.
+      #
+      # Le défaut est de **construire** : une liste vide, une erreur de git, ou
+      # un seul fichier qui n'est ni un `.md` ni sous `docs/`, suffit à faire
+      # tourner le job. Se tromper en construisant coûte des minutes de runner ;
+      # se tromper en sautant laisse passer une régression.
+      #
+      # Le `|| echo FORCE` n'est pas une ceinture de plus : le shell d'une étape
+      # est `bash -e`, où une affectation par substitution qui échoue **tue
+      # l'étape**. Un `scaffolded` rouge n'emporterait pas que le build Android —
+      # `analyze-test` en dépend par `needs` et tomberait avec lui. `FORCE` ne
+      # matche aucun des deux motifs, donc une panne de git construit au lieu de
+      # tout emporter.
+      - id: portee
+        run: |
+          fichiers=$(git diff --name-only HEAD^ HEAD || echo FORCE)
+          if [ -z "$fichiers" ] || echo "$fichiers" | grep -qvE '(^docs/|\.md$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Seuls des documents changent — le build Android est sauté."
+          fi
+
+  analyze-test:
+    needs: scaffolded
+    if: needs.scaffolded.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # Rien de généré n'est versionné : ni les classes de localisation, ni le
+      # code de freezed et riverpod. Les deux étapes se testent avant de tourner
+      # parce que les lots ne les introduisent pas en même temps que pubspec.yaml.
+      - name: Localisation
+        run: |
+          if [ -f l10n.yaml ]; then
+            flutter gen-l10n
+          else
+            echo "::notice::Pas de l10n.yaml — gen-l10n sauté."
+          fi
+
+      - name: Génération de code
+        run: |
+          if grep -q 'build_runner' pubspec.yaml; then
+            dart run build_runner build --delete-conflicting-outputs
+          else
+            echo "::notice::Pas de build_runner dans pubspec.yaml — génération sautée."
+          fi
+
+      # `dart format` n'est pas un confort : `flutter analyze` ne voit pas le
+      # formatage, et un fichier écrit à la main passerait sinon.
+      - name: Formatage
+        run: |
+          cibles=$(ls -d lib test tool 2>/dev/null || true)
+          if [ -n "$cibles" ]; then
+            dart format --output=none --set-exit-if-changed $cibles
+          fi
+
+      - name: Analyse statique
+        run: flutter analyze --fatal-infos --fatal-warnings
+
+      # Le banc de rendu de `tool/apercus/` n'est pas ici : il vit hors de
+      # `test/` précisément pour que ni cette commande ni celle du poste de
+      # travail ne le ramassent. Ses images ne sont pas versionnées, elles
+      # dépendent du moteur de rendu de la machine — dans `test/`, il rendrait
+      # `flutter test` rouge sur tout clone neuf.
+      - name: Tests
+        run: flutter test --coverage
+
+      # L'outillage Python ne tourne qu'en atelier, mais un outil dont les tests
+      # ne tournent jamais pourrit en silence. Bibliothèque standard uniquement,
+      # donc rien à installer.
+      - name: Tests de l'outillage
+        run: |
+          if ls tool/test_*.py >/dev/null 2>&1; then
+            python3 -m unittest discover -s tool -t tool
+          else
+            echo "::notice::Pas d'outillage Python testé — étape sautée."
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: ignore
+
+  # C'est le seul endroit où le plugin capteurs Kotlin est compilé. Le domaine
+  # Dart se teste en millisecondes et se rejoue sur des traces ; le Kotlin, lui,
+  # ne se rejoue pas — sa seule vérification automatique est ce job.
+  #
+  # Le build de release exerce en plus R8, qui ne tourne qu'en release et qui est
+  # activé par le plugin Gradle de Flutter, pas par une option du dépôt. Sans
+  # lui, aucune règle de `android/app/proguard-rules.pro` n'est jamais évaluée.
+  #
+  # Honnêteté sur ce que ce job **ne** couvre **pas** : R8 ne casse pas le build,
+  # il casse l'exécution. Seul `tool/fumee.py`, qui installe et lance
+  # l'application sur un vrai téléphone, attrape ça — d'où sa case dans le
+  # modèle de PR.
+  #
+  # Sauté quand une **PR** ne touche que de la prose, voir l'étape `portee`. Le
+  # filtre ne vaut que pour les PR, et c'est délibéré : sur un `push`, `HEAD^` ne
+  # montre que le dernier commit alors que `develop` peut avancer de plusieurs
+  # d'un coup, et une série entière serait classée prose sur la foi de son
+  # dernier commit. Le run de `push` reste donc le filet complet.
+  #
+  # L'étiquette `android` force le job à la main : `labeled` est dans les types
+  # de déclenchement, et un filtre sans porte de sortie se contourne sinon à
+  # coups de commits vides.
+  android-build:
+    needs: scaffolded
+    if: >-
+      needs.scaffolded.outputs.ready == 'true' &&
+      (github.event_name != 'pull_request' ||
+      needs.scaffolded.outputs.code == 'true' ||
+      contains(github.event.pull_request.labels.*.name, 'android'))
+    runs-on: ubuntu-latest
+    steps:
+      # `fetch-depth: 0`, et pas le clone superficiel par défaut : le
+      # `versionCode` sera calculé depuis `git rev-list --count HEAD` (lot 8).
+      # À la profondeur 1, ce compte vaut `1` — qui est aussi la valeur de repli,
+      # donc la CI serait le seul endroit incapable de distinguer « le comptage
+      # marche » de « le comptage est tombé en panne ».
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - name: Localisation
+        run: |
+          if [ -f l10n.yaml ]; then flutter gen-l10n; fi
+      - name: Génération de code
+        run: |
+          if grep -q 'build_runner' pubspec.yaml; then
+            dart run build_runner build --delete-conflicting-outputs
+          fi
+
+      - name: Build Android non signé
+        run: flutter build apk --debug
+
+      # `--target-platform` : R8 ne dépend pas de l'ABI, et c'est lui qu'on vient
+      # exercer. Compiler l'AOT pour les trois architectures triplerait le job
+      # sans rien prouver de plus. Le job de debug au-dessus les construit toutes.
+      - name: Build Android de release
+        run: flutter build apk --release --target-platform android-arm64
