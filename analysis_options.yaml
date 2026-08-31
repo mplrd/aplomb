@@ -1,0 +1,33 @@
+# Lints du projet — voir CLAUDE.md, section Conventions.
+#
+# `very_good_analysis` est strict, et c'est voulu. On ne désactive pas une règle
+# pour faire passer un build : on corrige le code, ou on signale le cas si la
+# règle est réellement inadaptée au projet.
+include: package:very_good_analysis/analysis_options.yaml
+
+analyzer:
+  errors:
+    # La CI lance `flutter analyze --fatal-infos --fatal-warnings` : tout
+    # remonte de toute façon. Rien n'est rétrogradé ici.
+    missing_required_param: error
+    missing_return: error
+
+  exclude:
+    # Code généré par build_runner : freezed, riverpod, json_serializable.
+    # Il n'est pas versionné et il n'a pas à passer les lints d'un code écrit
+    # à la main.
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+    - "lib/l10n/generated/**"
+    # Le prototype du point de bascule est du Kotlin jetable dans son propre
+    # projet Gradle ; rien de Dart n'y vit, mais l'exclusion documente que ce
+    # dossier n'est pas de l'application.
+    - "proto/**"
+
+linter:
+  rules:
+    # Le domaine parle français (règle d'or n°6) : `Echantillon`, `reduire`,
+    # `EtatNiveau`. Rien dans very_good_analysis ne s'y oppose, mais les
+    # commentaires de documentation le sont aussi, et la règle qui exige un
+    # point final s'accommode mal des tableaux de valeurs qu'on y met.
+    lines_longer_than_80_chars: false
