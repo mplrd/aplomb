@@ -59,6 +59,23 @@ class MainActivity : Activity(), SensorEventListener {
 
     @Volatile private var norme = 0.0
     @Volatile private var amplitude = 0.0
+
+    /**
+     * Référence posée à la main par l'opérateur, sur une zone qu'il déclare
+     * vide. `NaN` tant qu'elle ne l'est pas.
+     *
+     * Elle a été retirée d'une version intermédiaire par souci de simplicité,
+     * puis remise après le premier relevé sur cloison : sans elle, l'écran
+     * n'affiche que l'amplitude sur trois secondes, qui **retombe à zéro dès
+     * qu'on s'immobilise**. L'opérateur qui s'arrête sur un rail pour le
+     * marquer au crayon voit donc l'indication s'éteindre — c'est exactement
+     * le défaut que M4.4 décrit pour la baseline, atteint par un autre chemin.
+     *
+     * Elle ne se pose jamais toute seule (M3.5) : un zéro automatique est ce
+     * qui transforme un instrument en gadget, et sur un proto il ferait douter
+     * de chaque mesure.
+     */
+    @Volatile private var reference = Double.NaN
     @Volatile private var echantillons = 0L
     @Volatile private var cadenceHz = 0.0
     @Volatile private var note = ""
@@ -94,6 +111,15 @@ class MainActivity : Activity(), SensorEventListener {
         magneto = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED)
         accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
+        // Android 15 (API 35) impose l'edge-to-edge a toute application ciblant
+        // ce niveau : le contenu remonte derriere l'heure et les icones. Un
+        // `fitsSystemWindows` sur la vue racine ne suffit pas — c'est a la
+        // fenetre qu'il faut le dire, et l'API native existe depuis API 30.
+        // A retenir pour le lot 1 : cote Flutter, ce sera SafeArea.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(true)
+        }
 
         setContentView(construireInterface())
         journaliserInventaire()
@@ -286,15 +312,40 @@ class MainActivity : Activity(), SensorEventListener {
         private var dernierLog = 0L
 
         override fun run() {
-            vueAmplitude.text = fmt(amplitude, 1)
-            vueAmplitude.setTextColor(if (amplitude >= 2.0) JAUNE else Color.WHITE)
-            vueNorme.text = "µT de variation sur 3 s   ·   champ ${fmt(norme, 1)} µT"
-
-            val duree = if (writer != null) (System.nanoTime() - debutSessionNs) / 1_000_000_000 else 0
-            vueEtat.text = if (writer != null) {
-                "ENREGISTRE  ${duree}s  ·  $echantillons ech.  ·  note « ${note.ifEmpty { "vide" }} »"
+            // Tant que la référence n'est pas posée, on affiche la variation
+            // sur 3 s — utile pour repérer qu'il se passe quelque chose en
+            // balayant. Une fois posée, l'écart à la référence prend la place :
+            // lui ne retombe pas quand on s'immobilise sur un rail.
+            val ref = reference
+            if (ref.isNaN()) {
+                vueAmplitude.text = fmt(amplitude, 1)
+                vueAmplitude.setTextColor(if (amplitude >= 2.0) JAUNE else Color.WHITE)
+                vueNorme.text = "µT de variation sur 3 s   ·   champ ${fmt(norme, 1)} µT"
             } else {
-                "a l'arret  ·  ${fmt(cadenceHz, 0)} Hz  ·  note « ${note.ifEmpty { "vide" }} »"
+                val ecart = norme - ref
+                vueAmplitude.text = (if (ecart >= 0) "+" else "") + fmt(ecart, 1)
+                vueAmplitude.setTextColor(
+                    if (kotlin.math.abs(ecart) >= 2.0) JAUNE else Color.WHITE,
+                )
+                vueNorme.text =
+                    "µT d'ecart a la reference (${fmt(ref, 1)})   ·   champ ${fmt(norme, 1)} µT"
+            }
+
+            // L'etat d'enregistrement se lit en un dixieme de seconde, ou il ne
+            // se lit pas. Une session entiere de releves a ete perdue le
+            // 30 aout parce que cette ligne etait en bas de l'ecran, en petit,
+            // sous la barre de navigation : l'application mesurait, affichait,
+            // et n'ecrivait rien — sans que ca se voie.
+            val duree = if (writer != null) (System.nanoTime() - debutSessionNs) / 1_000_000_000 else 0
+            if (writer != null) {
+                vueEtat.text =
+                    "● ENREGISTRE   ${duree}s   $echantillons ech.   note « ${note.ifEmpty { "AUCUNE" }} »"
+                vueEtat.setBackgroundColor(ROUGE)
+                vueEtat.setTextColor(Color.WHITE)
+            } else {
+                vueEtat.text = "AUCUN ENREGISTREMENT EN COURS   ·   ${fmt(cadenceHz, 0)} Hz"
+                vueEtat.setBackgroundColor(Color.rgb(60, 60, 60))
+                vueEtat.setTextColor(Color.rgb(200, 200, 200))
             }
 
             // Une ligne par seconde dans logcat : c'est ce qui permet de suivre
@@ -325,10 +376,27 @@ class MainActivity : Activity(), SensorEventListener {
         val racine = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
+            // Android 15 (API 35) impose l'edge-to-edge a toute application qui
+            // cible ce niveau ou au-dela : sans ca, le contenu remonte derriere
+            // l'heure et les icones systeme. C'est ce qui rendait la bande
+            // d'etat illisible — la seule chose qu'on voulait rendre evidente.
+            // A retenir pour le lot 1 : cote Flutter, ce sera SafeArea.
+            fitsSystemWindows = true
         }
 
+        // L'etat d'abord, en haut, sur toute la largeur et sur fond colore.
+        // Il etait en bas de l'ecran, en petit et sous la barre de navigation :
+        // c'est ce qui a coute une session de releves entiere.
+        vueEtat = TextView(this).apply {
+            textSize = 15f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(0, 18, 0, 18)
+        }
+        racine.addView(vueEtat, poids(0f))
+
         vueAmplitude = TextView(this).apply {
-            textSize = 96f
+            textSize = 90f
             setTextColor(Color.WHITE)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
@@ -370,14 +438,31 @@ class MainActivity : Activity(), SensorEventListener {
         }
         racine.addView(ligne, poids(2f))
 
-        vueEtat = TextView(this).apply {
-            textSize = 14f
-            setTextColor(GRIS)
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 12)
-        }
-        racine.addView(vueEtat, poids(0f))
+        // Un appui pose la reference, un appui long l'efface. Elle ne se pose
+        // jamais toute seule (M3.5).
+        racine.addView(
+            Button(this).apply {
+                text = "POSER LA REFERENCE ICI  (appui long : effacer)"
+                textSize = 15f
+                setOnClickListener {
+                    reference = norme
+                    Log.i(TAG, "reference posee a ${fmt(norme, 1)} uT")
+                }
+                setOnLongClickListener {
+                    reference = Double.NaN
+                    Log.i(TAG, "reference effacee")
+                    true
+                }
+            },
+            poids(1f),
+        )
+
+        // La barre de navigation du systeme mange le bas de l'ecran : sans
+        // cette marge, le dernier element y disparait a moitie.
+        racine.addView(
+            TextView(this).apply { setPadding(0, 0, 0, 90) },
+            poids(0f),
+        )
 
         return racine
     }
