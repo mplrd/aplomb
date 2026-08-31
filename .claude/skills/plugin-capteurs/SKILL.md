@@ -65,6 +65,48 @@ Deux conséquences opérationnelles :
   Un appareil qui ne l'a pas n'a pas la fonction de détection ; il ne retombe **pas** sur le
   capteur calibré. Retirer l'outil et dire pourquoi vaut mieux qu'une détection qui s'éteint.
 
+## Ce que le prototype a établi sur un vrai appareil
+
+Relevé le 2026-08-28 sur un **Xiaomi Redmi 13C sous Android 15** — entrée de gamme, donc le bon
+cas de test. Ces faits ne sont pas des suppositions, ils sortent de `traces/`.
+
+**`SENSOR_DELAY_FASTEST` exige une permission.** Il vaut 0 µs, et depuis Android 12 toute
+cadence au-delà de 200 Hz demande `HIGH_SAMPLING_RATE_SENSORS`. Sans elle,
+`registerListener` lève une `SecurityException` qui **tue l'activité au premier `onResume`** —
+un plantage au lancement, sur un build parfaitement vert.
+
+C'est une permission de niveau **normal** : accordée à l'installation, aucun dialogue, aucune
+contradiction avec la règle d'or n°4. Déclare-la au manifeste, ou demande une cadence explicite
+en microsecondes.
+
+**Le magnétomètre non calibré rend bien six valeurs.** Vérifié : les trois premières sont le
+champ, les trois suivantes l'estimation de biais du constructeur — ici −119 / −585 / −143 µT.
+Leur simple présence est le moyen le plus sûr de vérifier qu'on est sur le bon capteur, le
+calibré n'en ayant que trois.
+
+**L'offset constant n'est pas un problème, et c'est mesuré.** Le champ de base relevé était de
+**640 µT**, treize fois le champ terrestre — il y a un aimant dans l'appareil. Le bruit, lui,
+restait sous **1 µT** crête-à-crête au repos. M4.1 avait raison : ce qui compte est la
+stabilité de l'offset, pas sa valeur, et la baseline de M4.3 l'absorbe.
+
+**Beaucoup d'appareils d'entrée de gamme n'ont pas de gyroscope physique.** Celui-ci expose
+`virtual_gyroscope | xiaomi`, reconstruit depuis l'accéléromètre et le magnétomètre ; son
+accéléromètre est un `bma4xy` Bosch, un capteur trois axes seul, pas une centrale six axes.
+
+Android **ne le signale par aucun drapeau** : le nom du capteur est le seul indice, et
+l'heuristique sur `"virt"` dans `Sensor.getName()` est tout ce qu'on a. Sans conséquence pour
+la détection magnétique, mais M2.1 ne peut pas fusionner avec une grandeur dérivée de ce
+qu'elle doit stabiliser, et M5 ne peut pas intégrer une vitesse angulaire qui n'est pas
+mesurée. Le plugin doit donc remonter **le nom et le fabricant** de chaque capteur, pas
+seulement sa présence.
+
+**MIUI bloque la réinstallation par ADB, pas la première installation.** `adb install -r` sur
+une application déjà présente rend `INSTALL_FAILED_USER_RESTRICTED`, sans dialogue et sans
+délai. Il faut désinstaller d'abord — ce qui **efface les données de l'application**, traces
+comprises. Récupère toujours `getExternalFilesDir` avant. C'est une contrainte pour
+`tool/fumee.py` au lot 8, pas seulement pour le proto : un test de fumée qui réinstalle
+détruira les traces du même appareil.
+
 ## La cadence réelle n'est pas la cadence demandée
 
 `registerListener` prend une cadence **souhaitée**. L'appareil accorde ce qu'il veut, et

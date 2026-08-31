@@ -137,6 +137,31 @@ t_ns,capteur,x,y,z,note
 de 40 000 lignes sans une seule note est un fichier qu'on ne peut pas exploiter, et il vaut
 mieux le refaire que le garder.
 
+### Une étiquette dit l'intention de l'opérateur, pas l'état du téléphone
+
+C'est le piège le plus coûteux du dépouillement, et il a été trouvé sur la première trace
+annotée du projet, le 2026-08-28.
+
+L'opérateur laisse la note `rien` active pendant qu'il repose un objet, déplace le téléphone ou
+range sa main. Douze secondes de manipulation se retrouvent étiquetées « rien ». L'écart type
+calculé sur l'ensemble du segment donnait alors **15 µT de bruit là où le plancher réel est de
+0,15** — un facteur cent, qui classait un signal à trente sigmas « dans le bruit » et aurait
+fait conclure que la fonction ne marche pas.
+
+La parade tient en une règle : **le bruit ne se mesure jamais sur l'écart type global d'un
+segment étiqueté**. Découpe en fenêtres d'une seconde et prends la **médiane** des écarts
+types. Une fenêtre agitée est un point haut de la distribution, la médiane l'ignore — c'est ce
+qu'est un plancher de bruit : le calme habituel, pas la moyenne des accidents.
+
+Et **compte les fenêtres écartées, puis dis-le**. Le nombre de fenêtres agitées dans un segment
+de repos n'est pas un détail de calcul : il apprend à l'opérateur que son segment de repos n'en
+était pas un, ce qui est la première chose à corriger au relevé suivant.
+
+La portée dépasse le prototype. La campagne de M7.1 produira des incertitudes **affichées dans
+l'application comme des mesures** ; la même erreur d'estimation y donnerait des incertitudes
+fausses, présentées avec l'autorité d'un chiffre relevé. C'est précisément ce que M1.3 et M7.1
+existent pour empêcher.
+
 Les traces vivent dans `traces/` et sont **versionnées**. Elles survivent largement à
 l'algorithme qui les a motivées : les premières entrées viennent du prototype magnétomètre, qui
 n'est pas du code d'application et sera jeté.

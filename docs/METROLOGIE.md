@@ -150,8 +150,20 @@ l'implémentation naïve, et il rend la fonction inutilisable précisément au m
 sert.
 
 **M4.5** — Le seuil est **adaptatif**, calé sur le bruit observé (de l'ordre de trois écarts
-types), avec un **plancher absolu** — sans plancher, un environnement magnétiquement calme
-fait détecter du bruit.
+types), avec un **plancher** — sans plancher, un environnement magnétiquement calme fait
+détecter du bruit.
+
+Ce plancher n'est pas une constante gravée : il se **dérive de la résolution déclarée du
+capteur**, que le plugin remonte au démarrage. Un seuil ne peut pas descendre sous ce que le
+capteur sait distinguer, et cette limite est une propriété de l'appareil, pas du code. Sur un
+Redmi 13C, la résolution déclarée est de 0,0976 µT ; sur un autre appareil elle sera autre, et
+le plancher suivra sans qu'on y touche.
+
+Ce qui reste fixe dans le code, et qui se règle sur les traces : le **facteur** appliqué à
+l'écart type, le rapport du seuil de gel de M4.4, et la constante de temps de la baseline
+(M4.3) — cette dernière dépendant de la vitesse du geste humain, pas de l'appareil. Ces
+valeurs-là ne se calibrent pas : il n'existe aucune mesure que l'utilisateur puisse faire pour
+les établir.
 
 **M4.6** — **Le centre d'un montant se trouve par ses flancs, pas par un seuil.** L'utilisateur
 balaye au-delà, revient, et l'application marque le milieu entre les deux passages de seuil.
@@ -174,6 +186,17 @@ est généralement vers le haut du téléphone, et un balayage fait avec le mauv
 rien. Une calibration de dix secondes — balayer au-dessus d'une vis visible, faire glisser un
 réticule jusqu'au maximum du signal — la localise une fois pour toutes. Le réticule est ensuite
 affiché pendant tous les balayages.
+
+**Cette calibration mesure une seconde chose, et c'est gratuit :** le geste passe sur un objet
+ferreux dont l'utilisateur a confirmé lui-même la présence. L'application y relève donc le
+**rapport signal/bruit réel de cet appareil**, et affine le facteur de M4.5 au lieu de le
+supposer. C'est le seul objet connu qu'on puisse demander à quelqu'un de montrer : pour
+calibrer sur un montant, il faudrait déjà savoir où sont les montants.
+
+La limite se dit à l'écran plutôt que de se taire : une vis affleurante n'est pas un rail
+derrière 13 mm de plâtre. Ce que cette calibration établit est la sensibilité de l'appareil,
+pas la portée de l'outil — qui reste celle de M4.11, et qui ne s'annonce jamais en
+centimètres.
 
 **M4.10** — Ce que l'outil détecte, et ce qu'il ne détecte pas. Cette table est **reprise
 telle quelle à l'écran**, pas résumée :

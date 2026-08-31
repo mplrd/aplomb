@@ -40,8 +40,11 @@ au-delà de ce qui y est écrit.
 ## Avant d'écrire une ligne de code
 
 Une hypothèse conditionne le périmètre : la détection d'ossature au magnétomètre. Elle n'a
-jamais été vérifiée, ni sur les murs concernés ni sur les appareils concernés. Le protocole
-d'essai et les seuils de décision sont dans `docs/ROADMAP.md`, section « Le point de bascule ».
+jamais été vérifiée, ni sur les murs concernés ni sur les appareils concernés.
+`docs/ROADMAP.md`, section « Le point de bascule », dit pourquoi la question se pose avant tout
+le reste ; le protocole d'essai et les seuils de décision sont dans
+[`proto/magnetometre/README.md`](proto/magnetometre/README.md), avec l'outil qui produit les
+traces.
 
 Si l'essai échoue, la section 4 de `METROLOGIE.md` et l'écran correspondant de `SPEC.md`
 disparaissent, et le produit reste bon — il perd son argument le plus original, pas sa raison

@@ -8,7 +8,7 @@ compile ».
 
 | Lot | État |
 |---|---|
-| 0 — Outillage | Documentation écrite ; dépôt et CI à monter |
+| 0 — Outillage | Dépôt, CI, `.claude/` et prototype en place ; banc de rejeu et harnais de rendu à monter |
 | 1 — Fondations | À faire |
 | 2 — Niveau et calibration | À faire |
 | 3 — Coupe d'onglet | À faire |
@@ -41,6 +41,37 @@ Ce que le prototype doit établir, dans cet ordre :
 **Ce prototype n'est pas du code d'application.** Il enregistre des traces au format M7.2 et
 n'affiche rien de joli. Ses traces sont les premières entrées de `traces/`, et elles restent
 utiles longtemps après lui.
+
+L'outil est dans `proto/magnetometre/`. Le mode opératoire — installation, ordre des cinq
+relevés, ce qui invalide un relevé — et les **seuils de décision** sont dans son README. Le
+repère est le sigma du bruit mesuré sur les segments annotés « rien », parce que c'est celui de
+M4.5 ; l'essentiel tient en une ligne : moins de 3 σ pour un montant au contact et la fonction
+est morte, entre 3 et 10 σ elle marcherait au banc et décevrait sur un chantier.
+
+### Où en est l'essai — au 2026-08-28
+
+Premier relevé mené sur un **Xiaomi Redmi 13C, Android 15**, entrée de gamme. Trace annotée
+dans `traces/`.
+
+| Question | État |
+|---|---|
+| 1 — capteur et cadence | **Répondue, favorable.** `TYPE_MAGNETIC_FIELD_UNCALIBRATED` présent (Memsic mmc56x3x), **100 Hz réels**, résolution 0,0976 µT, plage ±3000 µT. |
+| 2 — montant au contact | **Partielle.** Sur objets ferreux de table, pas encore sur un mur : stylo à 32 σ, batterie de cigarette électronique à 128 σ. Plancher de bruit **sous 1 µT**. Il reste à le faire sur une cloison. |
+| 3 — vis seule | Non menée. |
+| 4 — portée à 13 mm | **Non menée, et c'est la question qui reste ouverte.** Le champ décroît comme le cube de la distance : un objet au contact ne préjuge pas d'un montant derrière une plaque. |
+| 5 — pièce ordinaire | Non menée. |
+
+Rien n'infirme l'hypothèse à ce stade, et la marge est large — deux ordres de grandeur entre le
+signal d'un objet au contact et le seuil à 3 σ. Mais **le point de bascule n'est pas levé** :
+seul un relevé sur cloison, avec cales d'épaisseur, peut le lever.
+
+Un fait sans rapport avec le magnétomètre est sorti du même dump, et il touche deux autres
+lots : **cet appareil n'a pas de gyroscope physique**, seulement un `virtual_gyroscope`
+reconstruit par le constructeur. M2.1 ne peut pas fusionner avec une grandeur dérivée de ce
+qu'elle doit stabiliser, et M5 ne peut pas intégrer une vitesse angulaire qui n'est pas mesurée.
+Le périmètre n'est pas réduit pour autant — le parc ne se déduit pas d'un téléphone — mais **ce
+que l'application affiche sur un appareil sans gyroscope reste à arbitrer**, et M1.2 donne la
+direction : refuser de conclure plutôt que conclure mal. Voir la skill `plugin-capteurs`.
 
 Si la réponse est non, `SPEC.md` et `METROLOGIE.md` perdent leur section 4 et le produit reste
 bon — il perd son argument le plus original, pas sa raison d'être.
